@@ -308,9 +308,15 @@ fn detail_panel(app: &mut App, ui: &mut Ui) {
         return;
     };
     let url = session.client.issue_url(issue.id);
+    // Tarea padre: (id, asunto si está en la lista cargada, enlace).
+    let parent = issue.parent_id().map(|id| {
+        let subject = issues.iter().find(|i| i.id == id).map(|i| i.subject.clone());
+        (id, subject, session.client.issue_url(id))
+    });
 
     let mut close = false;
     let mut reload = false;
+    let mut go_parent = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal(|ui| {
             theme::badge(ui, format!("{} #{}", issue.tracker.name, issue.id), p.accent);
@@ -329,8 +335,12 @@ fn detail_panel(app: &mut App, ui: &mut Ui) {
         theme::card(ui, |ui| {
             egui::Grid::new("issue_attrs").num_columns(4).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
                 let attr = |ui: &mut Ui, k: &str, v: String| {
-                    ui.label(weak(ui, k));
-                    ui.label(if v.is_empty() { "—".to_string() } else { v });
+                    ui.label(weak(ui, theme::clip(k, 18))).on_hover_text(k);
+                    if v.is_empty() {
+                        ui.label("—");
+                    } else {
+                        ui.label(theme::clip(&v, 24)).on_hover_text(v);
+                    }
                 };
                 attr(ui, "Proyecto", issue.project.name.clone());
                 attr(ui, "Prioridad", issue.priority.name.clone());
@@ -349,6 +359,24 @@ fn detail_panel(app: &mut App, ui: &mut Ui) {
                     ui.end_row();
                 }
             });
+            // Fuera de la rejilla: un asunto largo ensancharía su columna y todo el panel.
+            if let Some((id, subject, parent_url)) = &parent {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(weak(ui, "Tarea padre"));
+                    match subject {
+                        Some(subject) => {
+                            let text = format!("#{id} · {}", theme::clip(subject, 48));
+                            if ui.link(text).on_hover_text(format!("{subject}\nVer la tarea padre")).clicked() {
+                                go_parent = Some(*id);
+                            }
+                        }
+                        None => {
+                            ui.hyperlink_to(format!("#{id}  {}", icon::ARROW_SQUARE_OUT), parent_url);
+                        }
+                    }
+                });
+            }
             ui.add_space(6.0);
             let ratio = issue.done_ratio.unwrap_or(0.0);
             ui.add(egui::ProgressBar::new(ratio / 100.0).text(format!("{ratio:.0}% completado")).fill(p.accent));
@@ -434,6 +462,10 @@ fn detail_panel(app: &mut App, ui: &mut Ui) {
     });
     if close {
         app.explorer.selected = None;
+    }
+    if let Some(id) = go_parent {
+        app.explorer.selected = Some(id);
+        reload = true;
     }
     if reload {
         load_entries(app);

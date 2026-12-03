@@ -256,7 +256,7 @@ pub fn show(app: &mut App, ui: &mut Ui, issue: &Issue) {
                         .on_hover_text(&d.subject);
                 });
                 ui.horizontal(|ui| {
-                    ui.label(weak(ui, format!("{} · {} · {}", d.tracker.name, d.status.name, d.project.name)));
+                    let meta = format!("{} · {} · {}", d.tracker.name, d.status.name, d.project.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !st.busy && theme::icon_button(ui, icon::LINK_BREAK, "Cambiar el issue de destino").clicked() {
                             action = Some(Action::Change);
@@ -273,6 +273,10 @@ pub fn show(app: &mut App, ui: &mut Ui, issue: &Issue) {
                                 theme::badge(ui, format!("{}  Enlazado", icon::LINK), p.info);
                             }
                         }
+                        // Lo que queda a la izquierda de las insignias; recortado para no ensanchar el panel.
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(weak(ui, &meta)).truncate()).on_hover_text(&meta);
+                        });
                     });
                 });
                 if *origin == LinkOrigin::Auto {

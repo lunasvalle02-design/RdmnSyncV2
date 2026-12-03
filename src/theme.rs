@@ -718,3 +718,9 @@ pub fn status_dot(ui: &mut Ui, color: Color32, pulse: bool) {
     }
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
+
+/// Recorta un texto a `max` caracteres con «…». Para valores que no deben ensanchar paneles ni
+/// rejillas (en un `Grid`, `Label::truncate` no sabe el ancho de la columna).
+pub fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() > max { text.chars().take(max.saturating_sub(1)).collect::<String>() + "…" } else { text.to_string() }
+}

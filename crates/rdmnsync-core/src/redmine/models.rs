@@ -147,6 +147,9 @@ pub struct Issue {
     pub spent_hours: Option<f64>,
     #[serde(default)]
     pub fixed_version: Option<IdName>,
+    /// Tarea padre (Redmine solo envía su id).
+    #[serde(default)]
+    pub parent: Option<IdOnly>,
     #[serde(default)]
     pub custom_fields: Vec<CustomFieldValue>,
 }
@@ -154,6 +157,10 @@ pub struct Issue {
 impl Issue {
     pub fn description_text(&self) -> &str {
         self.description.as_deref().unwrap_or("")
+    }
+
+    pub fn parent_id(&self) -> Option<u32> {
+        self.parent.as_ref().map(|p| p.id)
     }
 }
 
@@ -219,6 +226,8 @@ pub struct NewIssue {
     pub estimated_hours: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_ratio: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_issue_id: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub custom_fields: Vec<CustomFieldInput>,
 }

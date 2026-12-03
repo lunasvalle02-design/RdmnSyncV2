@@ -992,5 +992,52 @@ mod live_tests {
         restore.insert("done_ratio".into(), (dst_before.done_ratio.unwrap_or(0.0) as u32).into());
         restore.insert("fixed_version_id".into(), serde_json::Value::Null);
         b.update_issue(dst_id, &restore).unwrap();
+
+        // ---- Tarea padre: se crea y se iguala; si Redmine la rechaza, se sigue sin ella.
+        use crate::redmine::NewIssue;
+        use serde_json::json;
+        let new = |subject: &str, parent: Option<u32>| NewIssue {
+            project_id: dst_before.project.id,
+            tracker_id: dst_before.tracker.id,
+            subject: subject.into(),
+            description: String::new(),
+            status_id: None,
+            priority_id: None,
+            assigned_to_id: None,
+            start_date: None,
+            due_date: None,
+            estimated_hours: None,
+            done_ratio: None,
+            parent_issue_id: parent,
+            custom_fields: vec![],
+        };
+        let (parent, warn) = issue_sync::create(&b, &new("e2e padre", None)).expect("padre");
+        assert!(warn.is_none());
+        let (child, warn) = issue_sync::create(&b, &new("e2e hija", Some(parent.id))).expect("hija");
+        assert!(warn.is_none(), "{warn:?}");
+        assert_eq!(b.issue(child.id).unwrap().parent_id(), Some(parent.id));
+        let (orphan, warn) = issue_sync::create(&b, &new("e2e huérfana", Some(99_999_999))).expect("sin padre");
+        println!("== Aviso al crear con padre inexistente: {warn:?}");
+        assert!(warn.is_some());
+        assert_eq!(orphan.parent_id(), None);
+
+        let change = |field, value| issue_sync::Change { field, from: String::new(), to: String::new(), value };
+        let (after, ignored) =
+            issue_sync::apply(&b, orphan.id, &[change(Field::Parent, json!(parent.id))]).expect("asignar padre");
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_eq!(after.parent_id(), Some(parent.id));
+        // Ciclo: el padre no puede colgar de su hija. El resto de cambios sí se aplica.
+        let (after, ignored) = issue_sync::apply(
+            &b,
+            parent.id,
+            &[change(Field::Parent, json!(child.id)), change(Field::Subject, json!("e2e padre renombrado"))],
+        )
+        .expect("ciclo");
+        assert_eq!(ignored, vec!["Tarea padre"]);
+        assert_eq!((after.parent_id(), after.subject.as_str()), (None, "e2e padre renombrado"));
+
+        for id in [orphan.id, child.id, parent.id] {
+            b.delete_issue(id).unwrap();
+        }
     }
 }

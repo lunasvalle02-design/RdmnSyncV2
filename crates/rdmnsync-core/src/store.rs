@@ -176,6 +176,8 @@ pub struct IssueFields {
     pub priority: bool,
     pub subject: bool,
     pub description: bool,
+    /// Tarea padre (solo si el padre de origen ya está enlazado en el destino).
+    pub parent: bool,
 }
 
 impl Default for IssueFields {
@@ -189,6 +191,7 @@ impl Default for IssueFields {
             priority: false,
             subject: false,
             description: false,
+            parent: true,
         }
     }
 }

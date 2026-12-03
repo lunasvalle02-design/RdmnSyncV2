@@ -88,6 +88,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     changed |= theme::checkbox(ui, &mut f.priority, "Prioridad").changed();
                     changed |= theme::checkbox(ui, &mut f.subject, "Asunto").changed();
                     changed |= theme::checkbox(ui, &mut f.description, "Descripción").changed();
+                    changed |= theme::checkbox(ui, &mut f.parent, "Tarea padre")
+                        .on_hover_text("Solo si la tarea padre de origen ya está enlazada con un issue de destino.")
+                        .changed();
                 });
                 ui.add_space(8.0);
                 changed |= theme::switch(
