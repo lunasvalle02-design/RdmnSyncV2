@@ -55,6 +55,8 @@ recuerda para la próxima vez, de modo que con el uso cada sincronización requi
 - Issues asignados a ti (o todos), abiertos o también cerrados, con filtro por asunto o número.
 - Detalle completo del issue: atributos, campos personalizados, descripción, progreso e
   imputaciones con su total.
+- **Comparar con destino**: indica si el issue equivalente en otro Redmine está al día y, si no,
+  qué cambiaría al actualizarlo; si no tiene equivalente, permite enlazar uno parecido o crearlo.
 
 ![Explorador](docs/img/explorador.png)
 
@@ -244,7 +246,7 @@ la pantalla de conexiones (si hay dos Redmines conectados) y abre esa pestaña; 
 | `src/` | **Aplicación de escritorio** (egui), que usa el motor: |
 | `  src/worker.rs` | Tareas de red en hilos de fondo con mensajes a la interfaz |
 | `  src/theme.rs` | Paleta, tipografía y componentes visuales |
-| `  src/ui/` | Pantallas: conexiones, explorador, sincronizar, mapeos, resumen y ajustes |
+| `  src/ui/` | Pantallas: conexiones, explorador (y su comparación con el destino), sincronizar, mapeos, resumen y ajustes; diálogo de creación de issue y piezas compartidas |
 | `docker/` | Imagen de compilación y Redmines de prueba |
 | `scripts/` | Compilación y wrapper de cargo en Docker |
 | `docs/img/` | Capturas usadas en la documentación |

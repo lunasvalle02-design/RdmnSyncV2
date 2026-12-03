@@ -24,6 +24,7 @@ pub struct ExplorerState {
     entries: Loadable<Vec<TimeEntry>>,
     only_my_entries: bool,
     seq: u64,
+    pub compare: crate::ui::explorer_compare::CompareState,
 }
 
 impl Default for ExplorerState {
@@ -41,6 +42,7 @@ impl Default for ExplorerState {
             entries: Loadable::Idle,
             only_my_entries: false,
             seq: 0,
+            compare: Default::default(),
         }
     }
 }
@@ -351,6 +353,8 @@ fn detail_panel(app: &mut App, ui: &mut Ui) {
             let ratio = issue.done_ratio.unwrap_or(0.0);
             ui.add(egui::ProgressBar::new(ratio / 100.0).text(format!("{ratio:.0}% completado")).fill(p.accent));
         });
+
+        crate::ui::explorer_compare::show(app, ui, &issue);
 
         if !issue.description_text().trim().is_empty() {
             ui.add_space(14.0);

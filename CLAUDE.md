@@ -92,6 +92,8 @@ de la interfaz: lo que necesiten ambos (fechas, formato de horas) va en el motor
 | `src/app.rs` | `App`, `Session`, `Msg`, barra superior, avisos, piloto automático debug |
 | `src/theme.rs` | Paletas claro/oscuro, fuentes, componentes y animaciones (`card`, `badge`, `segmented`, `primary_button`, `stat`…) |
 | `src/ui/*.rs` | Una pantalla por fichero; cada una expone `show(app, ui)` y sus `on_*` para mensajes |
+| `src/ui/explorer_compare.rs` | Sección «Comparar con destino» del Explorador (usa `sync::match_issue`) |
+| `src/ui/create_issue.rs`, `src/ui/issue_widgets.rs` | Diálogo de creación de issue y piezas compartidas por Sincronizar y Explorador (diferencias, estados/versiones pendientes, enlaces) |
 
 Flujo de una operación de red: la UI llama a `app.worker.spawn(move || Msg::X { … })` con un `Client`
 clonado y procesa `Msg::X` en `App::handle`. Usa contadores de generación (`seq`) para descartar
@@ -178,7 +180,7 @@ paralelo **como mucho una propuesta por grupo**:
 
 | Grupo | Ficheros principales | Propuestas |
 |---|---|---|
-| Sincronización (UI) | `ui/sync_view.rs`, `core/sync.rs` | P-05, P-06, P-07, P-09, P-13, P-17, P-22, P-32 |
+| Sincronización (UI) | `ui/sync_view.rs`, `ui/issue_widgets.rs`, `ui/create_issue.rs`, `core/sync.rs` | P-05, P-06, P-07, P-09, P-13, P-17, P-22, P-32 |
 | Igualado de issues | `core/issue_sync.rs` | P-03, P-14, P-15 |
 | Mapeos y datos | `core/store.rs`, `ui/mappings.rs` | P-04, P-18, P-19, P-20, P-21 |
 | Cliente y red | `core/redmine/client.rs`, `worker.rs` | P-02, P-27, P-28, P-29, P-30, P-31 |

@@ -562,6 +562,112 @@ impl Plan {
     }
 }
 
+// ---- Un solo issue (Explorador) -------------------------------------------
+
+pub struct MatchRequest {
+    pub src_issue: Issue,
+    pub src_base: String,
+    pub dst: Client,
+    pub dst_user_id: u32,
+    pub mappings: PairMappings,
+    /// Buscar candidatos aunque exista un enlace guardado (para cambiarlo).
+    pub ignore_link: bool,
+    pub auto_threshold: f32,
+    pub ask_threshold: f32,
+}
+
+/// Equivalente en el destino de un issue de origen.
+#[derive(Clone)]
+pub struct IssueMatch {
+    pub src: Issue,
+    /// Issue de destino enlazado (guardado o emparejado con alta confianza), origen del enlace y
+    /// puntuación.
+    pub linked: Option<(Issue, LinkOrigin, f32)>,
+    /// Había un enlace guardado, pero su issue de destino ya no existe o no es accesible.
+    pub broken_link: Option<u32>,
+    pub candidates: Vec<Candidate>,
+    pub confidence: Confidence,
+    pub pool: Vec<Issue>,
+}
+
+impl IssueMatch {
+    /// Ordena los candidatos de `pool` y empareja solo si la confianza es alta.
+    pub fn from_pool(src: Issue, src_base: &str, dst_base: &str, pool: Vec<Issue>, req: MatchInput) -> IssueMatch {
+        let src_url = format!("{src_base}/issues/{}", src.id);
+        let candidates =
+            matching::rank_candidates(&src, &src_url, dst_base, &pool, req.mapped_project, req.dst_user_id);
+        let confidence = matching::classify(&candidates, req.auto_threshold, req.ask_threshold);
+        let linked = match confidence {
+            Confidence::Sure => pool
+                .iter()
+                .find(|i| i.id == candidates[0].issue_id)
+                .map(|i| (i.clone(), LinkOrigin::Auto, candidates[0].score)),
+            _ => None,
+        };
+        IssueMatch { src, linked, broken_link: req.broken_link, candidates, confidence, pool }
+    }
+}
+
+/// Parámetros de [`IssueMatch::from_pool`].
+pub struct MatchInput {
+    pub mapped_project: Option<u32>,
+    pub dst_user_id: u32,
+    pub auto_threshold: f32,
+    pub ask_threshold: f32,
+    pub broken_link: Option<u32>,
+}
+
+/// Busca el equivalente de un issue de origen en el destino: primero el enlace guardado y, si no
+/// lo hay, candidatos (issues asignados, del proyecto mapeado y por palabra clave del asunto).
+/// Solo lee de ambos lados.
+pub fn match_issue(req: MatchRequest) -> Result<IssueMatch, String> {
+    let MatchRequest { src_issue, src_base, dst, dst_user_id, mappings, ignore_link, auto_threshold, ask_threshold } =
+        req;
+    let mut broken_link = None;
+    if !ignore_link && let Some(link) = mappings.issues.get(&src_issue.id) {
+        match dst.issue(link.dst_id) {
+            Ok(issue) => {
+                return Ok(IssueMatch {
+                    src: src_issue,
+                    linked: Some((issue, link.origin, 1.0)),
+                    broken_link: None,
+                    candidates: vec![],
+                    confidence: Confidence::Sure,
+                    pool: vec![],
+                });
+            }
+            Err(crate::redmine::ApiError::Http { status: 403 | 404, .. }) => broken_link = Some(link.dst_id),
+            Err(e) => return Err(format!("Destino: {e}")),
+        }
+    }
+
+    let mapped_project = mappings.projects.get(&src_issue.project.id).map(|l| l.dst_id);
+    let mut pool = dst
+        .issues(&IssueQuery { assigned_to_me: true, include_closed: true, limit: 100, ..Default::default() })
+        .map_err(|e| format!("Destino: {e}"))?;
+    if let Some(p) = mapped_project
+        && let Ok(found) =
+            dst.issues(&IssueQuery { project_id: Some(p), include_closed: true, limit: 300, ..Default::default() })
+    {
+        pool.extend(found);
+    }
+    if let Some(kw) = matching::search_keyword(&src_issue.subject)
+        && let Ok(found) = dst.issues(&IssueQuery {
+            subject_contains: Some(kw),
+            include_closed: true,
+            limit: 25,
+            ..Default::default()
+        })
+    {
+        pool.extend(found);
+    }
+    let mut seen = HashSet::new();
+    pool.retain(|i| seen.insert(i.id));
+
+    let input = MatchInput { mapped_project, dst_user_id, auto_threshold, ask_threshold, broken_link };
+    Ok(IssueMatch::from_pool(src_issue, &src_base, dst.base_url(), pool, input))
+}
+
 // ---- Ejecución ------------------------------------------------------------
 
 #[derive(Clone)]
@@ -660,6 +766,42 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].src_id, s[0].dst_id, s[0].agreeing, s[0].linked), (10, 7, 2, 3));
         assert_eq!(s[0].dst_name, "Destino 7");
+    }
+
+    fn input(broken_link: Option<u32>) -> MatchInput {
+        MatchInput { mapped_project: None, dst_user_id: 0, auto_threshold: 0.92, ask_threshold: 0.55, broken_link }
+    }
+
+    fn titled(id: u32, subject: &str, description: &str) -> Issue {
+        let mut i = issue(id, 1);
+        i.subject = subject.into();
+        i.description = Some(description.into());
+        i
+    }
+
+    #[test]
+    fn single_issue_links_only_when_sure() {
+        let src = titled(1, "Implementar login con OAuth", "");
+        // El destino referencia al de origen: emparejamiento seguro.
+        let pool = vec![
+            titled(50, "Otra cosa", ""),
+            titled(51, "Login", "---\nOrigen: http://a/issues/1"),
+        ];
+        let m = IssueMatch::from_pool(src.clone(), "http://a", "http://b", pool, input(None));
+        assert_eq!(m.confidence, Confidence::Sure);
+        let (linked, origin, _) = m.linked.expect("enlazado");
+        assert_eq!((linked.id, origin), (51, LinkOrigin::Auto));
+
+        // Solo parecido: se pregunta, no se enlaza.
+        let pool = vec![titled(60, "Implementar login", ""), titled(61, "Login con OAuth", "")];
+        let m = IssueMatch::from_pool(src.clone(), "http://a", "http://b", pool, input(Some(9)));
+        assert!(m.linked.is_none());
+        assert_ne!(m.confidence, Confidence::Sure);
+        assert_eq!(m.broken_link, Some(9));
+        assert!(!m.candidates.is_empty());
+
+        let m = IssueMatch::from_pool(src, "http://a", "http://b", vec![], input(None));
+        assert_eq!((m.confidence, m.candidates.len()), (Confidence::NotFound, 0));
     }
 
     #[test]
@@ -789,6 +931,22 @@ mod live_tests {
         use crate::issue_sync::{self, DiffCtx, Field, Pending};
         let IssueState::Linked { dst_id, .. } = p.issues[&1].state.clone() else { panic!("#1 sin enlazar") };
         let src_before = a.issue(1).unwrap();
+
+        // Explorador: el enlace guardado se respeta y, al cambiarlo, el mismo issue sale como candidato.
+        let request = |ignore_link| MatchRequest {
+            src_issue: src_before.clone(),
+            src_base: a.base_url().to_string(),
+            dst: b.clone(),
+            dst_user_id: dst_user.id,
+            mappings: m.clone(),
+            ignore_link,
+            auto_threshold: 0.92,
+            ask_threshold: 0.55,
+        };
+        let found = match_issue(request(false)).expect("comparación");
+        assert_eq!(found.linked.map(|l| (l.0.id, l.1)), Some((dst_id, LinkOrigin::Auto)));
+        let found = match_issue(request(true)).expect("candidatos");
+        assert!(found.candidates.iter().any(|c| c.issue_id == dst_id), "{:?}", found.candidates);
         let dst_before = b.issue(dst_id).unwrap();
         let statuses = b.statuses().unwrap();
         let priorities = b.priorities().unwrap();
