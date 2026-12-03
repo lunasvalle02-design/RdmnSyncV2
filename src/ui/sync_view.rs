@@ -7,18 +7,17 @@ use egui::{Align, Layout, Margin, RichText, TextEdit, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 
 use rdmnsync_core::dates;
-use rdmnsync_core::issue_sync::{self, DiffCtx, Field, IssueDiff, Pending};
+use rdmnsync_core::issue_sync::{self, IssueDiff};
 use rdmnsync_core::matching::{self, Confidence};
-use rdmnsync_core::redmine::{
-    CustomFieldInput, CustomFieldValue, Issue, NewIssue, Priority, TimeEntry, Tracker,
-};
-use rdmnsync_core::store::{IssueLink, LedgerEntry, LinkOrigin, ProjectLink, VersionLink, pair_key};
+use rdmnsync_core::redmine::{Issue, TimeEntry};
+use rdmnsync_core::store::{IssueLink, LedgerEntry, LinkOrigin, ProjectLink, pair_key};
 use rdmnsync_core::sync::{
     self, ExecItem, IssueState, Plan, PlanInput, ProjectSuggestion, Readiness, RowSync, SyncData,
 };
 
-use crate::app::{App, Loadable, Msg, ToastKind, weak};
+use crate::app::{App, Msg, ToastKind, weak};
 use crate::theme::{self, icon};
+use crate::ui::issue_widgets::{self, Applied, PendingChoices, PendingSummary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preset {
@@ -41,14 +40,12 @@ pub struct SyncState {
     error: Option<String>,
     plan: Option<Plan>,
     exec: Option<ExecProgress>,
-    create: Option<CreateDialog>,
     only_pending: bool,
     /// Sugerencias de proyecto descartadas en este análisis.
     dismissed_projects: HashSet<u32>,
     /// Issues de origen cuyo issue de destino NO se actualizará en este envío.
     issue_skip: HashSet<u32>,
-    status_choice: BTreeMap<String, Option<String>>,
-    version_choice: BTreeMap<u32, Option<(u32, String)>>,
+    choices: PendingChoices,
 }
 
 struct ExecProgress {
@@ -79,12 +76,10 @@ impl Default for SyncState {
             error: None,
             plan: None,
             exec: None,
-            create: None,
             only_pending: false,
             dismissed_projects: HashSet::new(),
             issue_skip: HashSet::new(),
-            status_choice: BTreeMap::new(),
-            version_choice: BTreeMap::new(),
+            choices: PendingChoices::default(),
         }
     }
 }
@@ -179,106 +174,6 @@ pub fn on_manual_issue(app: &mut App, src_issue: u32, result: Result<Issue, Stri
     }
 }
 
-pub fn on_create_meta(app: &mut App, project: u32, result: Result<(Vec<Tracker>, Vec<Priority>), String>) {
-    let mappings = match (&app.sync.src, &app.sync.dst) {
-        (Some(s), Some(d)) => app.store.pair(s, d),
-        _ => return,
-    };
-    let Some(dlg) = app.sync.create.as_mut() else { return };
-    if dlg.project != Some(project) {
-        return;
-    }
-    match result {
-        Ok((trackers, priorities)) => {
-            let tnames: Vec<String> = trackers.iter().map(|t| t.name.clone()).collect();
-            let wanted = mappings.trackers.get(&dlg.src.tracker.name).cloned();
-            dlg.tracker = wanted
-                .and_then(|w| trackers.iter().find(|t| t.name == w))
-                .or_else(|| matching::suggest_name(&dlg.src.tracker.name, &tnames).map(|(i, _)| &trackers[i]))
-                .or(trackers.first())
-                .map(|t| t.id);
-            let pnames: Vec<String> = priorities.iter().map(|p| p.name.clone()).collect();
-            let wanted = mappings.priorities.get(&dlg.src.priority.name).cloned();
-            dlg.priority = wanted
-                .and_then(|w| priorities.iter().find(|p| p.name == w))
-                .or_else(|| {
-                    matching::suggest_name(&dlg.src.priority.name, &pnames)
-                        .filter(|(_, s)| *s >= 0.6)
-                        .map(|(i, _)| &priorities[i])
-                })
-                .or_else(|| priorities.iter().find(|p| p.is_default))
-                .map(|p| p.id);
-            dlg.trackers = Loadable::Ready(trackers);
-            dlg.priorities = priorities;
-            dlg.fields = Loadable::Idle;
-        }
-        Err(e) => dlg.trackers = Loadable::Failed(e),
-    }
-}
-
-pub fn on_custom_fields(app: &mut App, project: u32, tracker: u32, result: Result<Vec<CustomFieldValue>, String>) {
-    let Some(dlg) = app.sync.create.as_mut() else { return };
-    if dlg.project != Some(project) || dlg.tracker != Some(tracker) {
-        return;
-    }
-    dlg.fields = match result {
-        Ok(fields) => Loadable::Ready(
-            fields
-                .into_iter()
-                .map(|f| {
-                    let value = dlg
-                        .src
-                        .custom_fields
-                        .iter()
-                        .find(|s| matching::same_name(&s.name, &f.name))
-                        .map(|s| s.value_text())
-                        .unwrap_or_default();
-                    (f, value)
-                })
-                .collect(),
-        ),
-        Err(e) => Loadable::Failed(e),
-    };
-}
-
-pub fn on_issue_created(app: &mut App, src_issue: u32, result: Result<Issue, String>) {
-    match result {
-        Ok(issue) => {
-            if let (Some(dlg), Some(s), Some(d)) = (&app.sync.create, &app.sync.src, &app.sync.dst) {
-                let tracker = match &dlg.trackers {
-                    Loadable::Ready(t) => t.iter().find(|t| Some(t.id) == dlg.tracker).map(|t| t.name.clone()),
-                    _ => None,
-                };
-                let priority = dlg.priorities.iter().find(|p| Some(p.id) == dlg.priority).map(|p| p.name.clone());
-                let (src_tracker, src_priority, src_project) =
-                    (dlg.src.tracker.name.clone(), dlg.src.priority.name.clone(), dlg.src.project.clone());
-                let (s, d) = (s.clone(), d.clone());
-                let pair = app.store.pair_mut(&s, &d);
-                if let Some(t) = tracker {
-                    pair.trackers.insert(src_tracker, t);
-                }
-                if let Some(p) = priority {
-                    pair.priorities.insert(src_priority, p);
-                }
-                pair.projects.entry(src_project.id).or_insert(ProjectLink {
-                    src_name: src_project.name,
-                    dst_id: issue.project.id,
-                    dst_name: issue.project.name.clone(),
-                });
-            }
-            app.sync.create = None;
-            confirm_link(app, src_issue, &issue, LinkOrigin::Created);
-            app.toast(ToastKind::Success, format!("Issue #{} creado en el destino", issue.id));
-        }
-        Err(e) => {
-            if let Some(dlg) = app.sync.create.as_mut() {
-                dlg.submitting = false;
-                dlg.error = Some(e);
-            }
-        }
-    }
-}
-
 pub fn on_pushed(app: &mut App, item: ExecItem, result: Result<TimeEntry, String>) {
     let (Some(src), Some(dst)) = (app.sync.src.clone(), app.sync.dst.clone()) else { return };
     let Some(exec) = app.sync.exec.as_mut() else { return };
@@ -363,55 +258,38 @@ pub fn on_exec_finished(app: &mut App) {
 pub fn on_issue_updated(
     app: &mut App,
     src_issue: u32,
-    mut snapshot: BTreeMap<String, String>,
+    snapshot: BTreeMap<String, String>,
     auto_versions: Vec<(u32, String, u32, String)>,
     result: Result<(Issue, Vec<String>), String>,
 ) {
     let (Some(src), Some(dst)) = (app.sync.src.clone(), app.sync.dst.clone()) else { return };
-    let Some(exec) = app.sync.exec.as_mut() else { return };
+    let (Some(exec), Some(plan)) = (app.sync.exec.as_mut(), app.sync.plan.as_mut()) else { return };
     exec.done += 1;
-    let Some(plan) = app.sync.plan.as_mut() else { return };
-    match result {
-        Ok((issue, ignored)) => {
-            exec.issues_ok += 1;
-            if !ignored.is_empty() {
-                exec.issue_warnings.push(format!(
-                    "Redmine no aplicó en #{}: {} (flujo de trabajo, permisos o ajustes del destino)",
-                    issue.id,
-                    ignored.join(", ")
-                ));
-                // Lo no aplicado no se recuerda como sincronizado, para volver a intentarlo.
-                snapshot.retain(|k, _| !Field::ALL.iter().any(|f| f.key() == k && ignored.iter().any(|l| l == f.label())));
-            }
-            if let Some(slot) = plan.data.dst_pool.iter_mut().find(|i| i.id == issue.id) {
-                *slot = issue.clone();
-            }
-            let src_subject = plan.issues.get(&src_issue).map(|r| r.src.subject.clone()).unwrap_or_default();
-            let origin = match plan.issues.get(&src_issue).map(|r| &r.state) {
-                Some(IssueState::Linked { origin, .. }) => *origin,
-                _ => LinkOrigin::Auto,
-            };
-            let pair = app.store.pair_mut(&src, &dst);
-            let link = pair.issues.entry(src_issue).or_insert_with(|| IssueLink {
-                src_subject,
-                dst_id: issue.id,
-                dst_subject: issue.subject.clone(),
-                dst_project_id: issue.project.id,
-                origin,
-                synced: BTreeMap::new(),
-            });
-            link.synced.extend(snapshot);
-            for (sid, sname, did, dname) in auto_versions {
-                pair.versions.entry(sid).or_insert(VersionLink {
-                    src_name: sname,
-                    src_project: String::new(),
-                    dst_id: did,
-                    dst_name: dname,
-                    dst_project: issue.project.name.clone(),
-                });
-            }
+    let (issue, ignored) = match result {
+        Ok(ok) => ok,
+        Err(e) => {
+            exec.issue_warnings.push(format!("No se pudo actualizar el issue de destino de #{src_issue}: {e}"));
+            return;
         }
-        Err(e) => exec.issue_warnings.push(format!("No se pudo actualizar el issue de destino de #{src_issue}: {e}")),
+    };
+    exec.issues_ok += 1;
+    if let Some(slot) = plan.data.dst_pool.iter_mut().find(|i| i.id == issue.id) {
+        *slot = issue.clone();
+    }
+    let res = plan.issues.get(&src_issue);
+    let applied = Applied {
+        src_issue,
+        src_subject: res.map(|r| r.src.subject.clone()).unwrap_or_default(),
+        origin: match res.map(|r| &r.state) {
+            Some(IssueState::Linked { origin, .. }) => *origin,
+            _ => LinkOrigin::Auto,
+        },
+        snapshot,
+        auto_versions,
+    };
+    let warning = issue_widgets::remember_update(app, &src, &dst, applied, &issue, &ignored);
+    if let (Some(w), Some(exec)) = (warning, app.sync.exec.as_mut()) {
+        exec.issue_warnings.push(w);
     }
 }
 
@@ -422,48 +300,17 @@ fn issue_diffs(app: &mut App) -> Vec<IssueDiff> {
         return vec![];
     }
     let (Some(src), Some(dst)) = (app.sync.src.clone(), app.sync.dst.clone()) else { return vec![] };
-    let diffs = {
-        let (Some(plan), Some(session)) = (&app.sync.plan, app.sessions.get(&dst)) else { return vec![] };
-        let pair = app.store.pair(&src, &dst);
-        let dst_versions: HashMap<u32, Vec<rdmnsync_core::redmine::Version>> = app
-            .versions
-            .iter()
-            .filter(|((inst, _), _)| *inst == dst)
-            .filter_map(|((_, p), v)| match v {
-                Loadable::Ready(list) => Some((*p, list.clone())),
-                _ => None,
-            })
-            .collect();
-        let ctx = DiffCtx {
-            pair: &pair,
-            fields: &app.store.settings.issue_fields,
-            respect_dst_changes: app.store.settings.respect_dst_changes,
-            dst_statuses: &session.statuses,
-            dst_priorities: &session.priorities,
-            dst_versions: &dst_versions,
-        };
-        plan.issues
-            .iter()
-            .filter_map(|(id, res)| match &res.state {
-                IssueState::Linked { dst_id, .. } => {
-                    let target = plan.data.dst_pool.iter().find(|i| i.id == *dst_id)?;
-                    Some(issue_sync::diff(&res.src, target, pair.issues.get(id).map(|l| &l.synced), &ctx))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    for d in &diffs {
-        for p in &d.pending {
-            if let Pending::VersionsLoading(project) = p {
-                app.request_versions(&dst, *project);
-            }
-        }
-    }
+    let Some(plan) = &app.sync.plan else { return vec![] };
+    let pairs = plan.issues.values().filter_map(|res| match &res.state {
+        IssueState::Linked { dst_id, .. } => Some((&res.src, plan.data.dst_pool.iter().find(|i| i.id == *dst_id)?)),
+        _ => None,
+    });
+    let diffs = issue_widgets::diffs(app, &src, &dst, pairs);
+    issue_widgets::request_versions(app, &dst, &diffs);
     diffs
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -472,18 +319,20 @@ fn confirm_link(app: &mut App, src_issue: u32, issue: &Issue, origin: LinkOrigin
     let Some(plan) = app.sync.plan.as_mut() else { return };
     let src_subject = plan.issues.get(&src_issue).map(|r| r.src.subject.clone()).unwrap_or_default();
     plan.link_issue(src_issue, issue, origin);
-    app.store.pair_mut(&src, &dst).issues.insert(
-        src_issue,
-        IssueLink {
-            src_subject,
-            dst_id: issue.id,
-            dst_subject: issue.subject.clone(),
-            dst_project_id: issue.project.id,
-            origin,
-            synced: Default::default(),
-        },
-    );
+    issue_widgets::store_link(app, &src, &dst, src_issue, &src_subject, issue, origin);
     app.save();
+}
+
+/// Refleja en el análisis en curso un enlace guardado desde otra pantalla o diálogo.
+pub fn adopt_link(app: &mut App, src: &str, dst: &str, src_issue: u32, issue: &Issue, origin: LinkOrigin) {
+    if app.sync.src.as_deref() != Some(src) || app.sync.dst.as_deref() != Some(dst) {
+        return;
+    }
+    if let Some(plan) = app.sync.plan.as_mut()
+        && plan.issues.contains_key(&src_issue)
+    {
+        plan.link_issue(src_issue, issue, origin);
+    }
 }
 
 // ---- Acciones ---------------------------------------------------------------
@@ -575,40 +424,21 @@ fn issue_updates(app: &mut App, ui: &mut Ui, diffs: &[IssueDiff]) {
     }
     let p = theme::palette(ui);
     let (Some(src), Some(dst)) = (app.sync.src.clone(), app.sync.dst.clone()) else { return };
+    let summary = PendingSummary::of(diffs);
+    let (dst_statuses, version_options) = issue_widgets::grid_options(app, &dst, &summary);
     let Some(plan) = &app.sync.plan else { return };
-    let dst_statuses: Vec<String> =
-        app.sessions.get(&dst).map(|s| s.statuses.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
-
-    let mut statuses: Vec<String> = Vec::new();
-    let mut versions: Vec<(u32, String, u32)> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut loading = false;
-    for pend in diffs.iter().flat_map(|d| &d.pending) {
-        match pend {
-            Pending::Status(s) if !statuses.contains(s) => statuses.push(s.clone()),
-            Pending::Version { src_id, src_name, dst_project } if !versions.iter().any(|v| v.0 == *src_id) => {
-                versions.push((*src_id, src_name.clone(), *dst_project))
-            }
-            Pending::VersionsLoading(_) => loading = true,
-            Pending::Note(n) if !notes.contains(n) => notes.push(n.clone()),
-            _ => {}
-        }
-    }
-    let version_options: HashMap<u32, Vec<rdmnsync_core::redmine::Version>> =
-        versions.iter().map(|v| (v.2, app.versions_of(&dst, v.2).to_vec())).collect();
     let changed: Vec<&IssueDiff> = diffs.iter().filter(|d| !d.changes.is_empty()).collect();
     let up_to_date = diffs.len() - changed.len();
     let busy = app.sync.exec.as_ref().is_some_and(|e| !e.finished);
 
-    let mut status_ok: Vec<(String, String)> = Vec::new();
-    let mut version_ok: Vec<(u32, String, u32, String, u32)> = Vec::new();
+    let mut resolved = Default::default();
     let mut toggles: Vec<(u32, bool)> = Vec::new();
     ui.horizontal(|ui| {
         theme::section_title(ui, icon::NOTE_PENCIL, "Actualizar issues de destino");
         if !changed.is_empty() {
             theme::badge(ui, format!("{} con cambios", changed.len()), p.accent);
         }
-        if !statuses.is_empty() || !versions.is_empty() {
+        if summary.needs_user() {
             theme::badge(ui, "Requiere tu atención", p.warning);
         }
     });
@@ -621,73 +451,8 @@ fn issue_updates(app: &mut App, ui: &mut Ui, diffs: &[IssueDiff]) {
                 app.store.instance_name(&src)
             ),
         ));
-        if !statuses.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Estados sin equivalente en el destino").family(theme::semibold()));
-            egui::Grid::new("status_map").num_columns(4).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
-                for name in &statuses {
-                    let choice = app.sync.status_choice.entry(name.clone()).or_insert_with(|| {
-                        matching::suggest_name(name, &dst_statuses).filter(|(_, s)| *s >= 0.5).map(|(i, _)| dst_statuses[i].clone())
-                    });
-                    ui.label(RichText::new(name).family(theme::semibold()));
-                    ui.label(RichText::new(icon::ARROW_RIGHT).color(p.text_weak));
-                    egui::ComboBox::from_id_salt(("status_map", name.as_str()))
-                        .selected_text(choice.clone().unwrap_or_else(|| "Elegir…".into()))
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for d in &dst_statuses {
-                                ui.selectable_value(choice, Some(d.clone()), d);
-                            }
-                        });
-                    ui.add_enabled_ui(choice.is_some(), |ui| {
-                        if ui.button(format!("{}  Confirmar", icon::CHECK)).clicked()
-                            && let Some(d) = choice.clone()
-                        {
-                            status_ok.push((name.clone(), d));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        }
-        if !versions.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Versiones sin equivalente en el destino").family(theme::semibold()));
-            egui::Grid::new("version_map").num_columns(4).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
-                for (src_id, src_name, project) in &versions {
-                    let options = version_options.get(project).cloned().unwrap_or_default();
-                    let choice = app.sync.version_choice.entry(*src_id).or_default();
-                    ui.label(RichText::new(src_name).family(theme::semibold()));
-                    ui.label(RichText::new(icon::ARROW_RIGHT).color(p.text_weak));
-                    egui::ComboBox::from_id_salt(("version_map", *src_id))
-                        .selected_text(choice.as_ref().map(|c| c.1.clone()).unwrap_or_else(|| "Elegir…".into()))
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for v in &options {
-                                ui.selectable_value(choice, Some((v.id, v.name.clone())), &v.name);
-                            }
-                        });
-                    ui.add_enabled_ui(choice.is_some(), |ui| {
-                        if ui.button(format!("{}  Confirmar", icon::CHECK)).clicked()
-                            && let Some((did, dname)) = choice.clone()
-                        {
-                            version_ok.push((*src_id, src_name.clone(), did, dname, *project));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-            ui.label(weak(ui, "Si la versión no existe todavía, créala en el destino y pulsa «Analizar» de nuevo."));
-        }
-        if loading {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(weak(ui, "Cargando versiones del destino…"));
-            });
-        }
-        for n in &notes {
-            ui.label(RichText::new(format!("{}  {n}", icon::INFO)).color(p.text_weak));
-        }
+        resolved =
+            issue_widgets::pending_grid(ui, "sync", &summary, &mut app.sync.choices, &dst_statuses, &version_options);
         if !changed.is_empty() {
             ui.add_space(6.0);
             ui.separator();
@@ -708,23 +473,7 @@ fn issue_updates(app: &mut App, ui: &mut Ui, diffs: &[IssueDiff]) {
                 ui.hyperlink_to(format!("#{}", d.dst_id), format!("{}/issues/{}", plan.dst_base, d.dst_id));
                 ui.add(egui::Label::new(RichText::new(dst_subject).family(theme::semibold())).truncate());
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(30.0);
-                for c in &d.changes {
-                    egui::Frame::new()
-                        .fill(p.control)
-                        .corner_radius(8)
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(weak(ui, format!("{}:", c.field.label())).size(12.5));
-                                ui.label(RichText::new(&c.from).size(12.5).strikethrough().color(p.text_weak));
-                                ui.label(RichText::new(icon::ARROW_RIGHT).size(12.0).color(p.text_weak));
-                                ui.label(RichText::new(&c.to).size(12.5).color(p.accent));
-                            });
-                        });
-                }
-            });
+            issue_widgets::change_chips(ui, &d.changes, 30.0);
             ui.add_space(4.0);
         }
         if up_to_date > 0 {
@@ -741,30 +490,7 @@ fn issue_updates(app: &mut App, ui: &mut Ui, diffs: &[IssueDiff]) {
             app.sync.issue_skip.insert(id);
         }
     }
-    if !status_ok.is_empty() || !version_ok.is_empty() {
-        let dst_names: HashMap<u32, String> = app
-            .sessions
-            .get(&dst)
-            .map(|s| s.projects.iter().map(|p| (p.id, p.name.clone())).collect())
-            .unwrap_or_default();
-        let pair = app.store.pair_mut(&src, &dst);
-        for (s, d) in status_ok {
-            pair.set_status(&s, &d);
-        }
-        for (sid, sname, did, dname, project) in version_ok {
-            pair.versions.insert(
-                sid,
-                VersionLink {
-                    src_name: sname,
-                    src_project: String::new(),
-                    dst_id: did,
-                    dst_name: dname,
-                    dst_project: dst_names.get(&project).cloned().unwrap_or_default(),
-                },
-            );
-        }
-        app.save();
-    }
+    issue_widgets::apply_resolved(app, &src, &dst, resolved);
     ui.add_space(8.0);
 }
 
@@ -822,7 +548,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         footer(app, ui, &diffs);
     });
 
-    create_dialog(app, ui);
 }
 
 fn config_card(app: &mut App, ui: &mut Ui, connected: &[String]) {
@@ -1482,297 +1207,12 @@ fn footer(app: &mut App, ui: &mut Ui, diffs: &[IssueDiff]) {
     }
 }
 
-// ---- Diálogo de creación de issue ---------------------------------------------
-
-pub struct CreateDialog {
-    src_issue: u32,
-    src: Issue,
-    src_url: String,
-    project: Option<u32>,
-    trackers: Loadable<Vec<Tracker>>,
-    tracker: Option<u32>,
-    priorities: Vec<Priority>,
-    priority: Option<u32>,
-    subject: String,
-    description: String,
-    start_date: String,
-    due_date: String,
-    estimated: String,
-    done_ratio: u32,
-    assign_to_me: bool,
-    add_reference: bool,
-    fields: Loadable<Vec<(CustomFieldValue, String)>>,
-    submitting: bool,
-    error: Option<String>,
-}
-
 fn open_create(app: &mut App, src_issue: u32) {
     let (Some(src), Some(dst)) = (app.sync.src.clone(), app.sync.dst.clone()) else { return };
     let Some(plan) = &app.sync.plan else { return };
     let Some(res) = plan.issues.get(&src_issue) else { return };
-    let mappings = app.store.pair(&src, &dst);
-    let dst_projects = app.sessions.get(&dst).map(|s| s.projects.clone()).unwrap_or_default();
-    // Proyecto: mapeo guardado, el del mejor candidato o el de nombre más parecido.
-    let project = mappings
-        .projects
-        .get(&res.src.project.id)
-        .map(|l| l.dst_id)
-        .or_else(|| res.candidates.first().filter(|c| c.score >= 0.4).map(|c| c.project_id))
-        .or_else(|| {
-            let names: Vec<String> = dst_projects.iter().map(|p| p.name.clone()).collect();
-            matching::suggest_name(&res.src.project.name, &names).filter(|(_, s)| *s >= 0.5).map(|(i, _)| dst_projects[i].id)
-        })
-        .filter(|id| dst_projects.iter().any(|p| p.id == *id));
-    let src_url = format!("{}/issues/{}", plan.src_base, src_issue);
-    let s = &res.src;
-    app.sync.create = Some(CreateDialog {
-        src_issue,
-        src: s.clone(),
-        src_url,
-        project,
-        trackers: Loadable::Idle,
-        tracker: None,
-        priorities: vec![],
-        priority: None,
-        subject: s.subject.clone(),
-        description: s.description_text().to_string(),
-        start_date: s.start_date.clone().unwrap_or_default(),
-        due_date: s.due_date.clone().unwrap_or_default(),
-        estimated: s.estimated_hours.map(|h| h.to_string()).unwrap_or_default(),
-        done_ratio: s.done_ratio.unwrap_or(0.0) as u32,
-        assign_to_me: true,
-        add_reference: true,
-        fields: Loadable::Idle,
-        submitting: false,
-        error: None,
-    });
+    let hint = res.candidates.first().filter(|c| c.score >= 0.4).map(|c| c.project_id);
+    let url = format!("{}/issues/{}", plan.src_base, src_issue);
+    let issue = res.src.clone();
+    crate::ui::create_issue::open(app, &src, &dst, issue, url, hint);
 }
-
-fn create_dialog(app: &mut App, ui: &mut Ui) {
-    let p = theme::palette(ui);
-    let Some(dst) = app.sync.dst.clone() else { return };
-    let Some(session) = app.sessions.get(&dst) else { return };
-    let client = session.client.clone();
-    let user_id = session.user.id;
-    let projects = session.projects.clone();
-    let dst_name = app.store.instance_name(&dst);
-    let Some(dlg) = app.sync.create.as_mut() else { return };
-
-    // Carga perezosa de tipos/prioridades y de campos personalizados.
-    if let Some(project) = dlg.project {
-        if matches!(dlg.trackers, Loadable::Idle) {
-            dlg.trackers = Loadable::Loading;
-            let c = client.clone();
-            app.worker.spawn(move || Msg::CreateMeta {
-                project,
-                result: (|| Ok((c.project_trackers(project)?, c.priorities()?)))()
-                    .map_err(|e: rdmnsync_core::redmine::ApiError| e.to_string()),
-            });
-        }
-        if let (Some(tracker), Loadable::Idle) = (dlg.tracker, &dlg.fields) {
-            dlg.fields = Loadable::Loading;
-            let c = client.clone();
-            app.worker.spawn(move || Msg::CustomFields {
-                project,
-                tracker,
-                result: c.sample_custom_fields(project, tracker).map_err(|e| e.to_string()),
-            });
-        }
-    }
-
-    let mut close = false;
-    let mut submit = false;
-    let modal = egui::Modal::new(egui::Id::unique("create_issue")).show(ui.ctx(), |ui| {
-        ui.set_width(640.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(icon::FILE_PLUS).size(22.0).color(p.accent));
-            ui.label(RichText::new(format!("Crear issue en {dst_name}")).size(19.0).family(theme::semibold()));
-        });
-        ui.label(weak(ui, format!("A partir de #{} · {}", dlg.src.id, dlg.src.project.name)));
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-            egui::Grid::new("create_grid").num_columns(2).spacing(vec2(12.0, 10.0)).show(ui, |ui| {
-                ui.label("Proyecto");
-                let before = dlg.project;
-                egui::ComboBox::from_id_salt("cr_project")
-                    .selected_text(
-                        dlg.project
-                            .and_then(|id| projects.iter().find(|p| p.id == id))
-                            .map(|p| p.name.clone())
-                            .unwrap_or_else(|| "Elegir proyecto…".into()),
-                    )
-                    .width(420.0)
-                    .show_ui(ui, |ui| {
-                        for pr in &projects {
-                            ui.selectable_value(&mut dlg.project, Some(pr.id), &pr.name);
-                        }
-                    });
-                if dlg.project != before {
-                    dlg.trackers = Loadable::Idle;
-                    dlg.fields = Loadable::Idle;
-                    dlg.tracker = None;
-                }
-                ui.end_row();
-
-                ui.label("Tipo");
-                match &dlg.trackers {
-                    Loadable::Ready(trackers) => { ui.horizontal(|ui| {
-                        let before = dlg.tracker;
-                        egui::ComboBox::from_id_salt("cr_tracker")
-                            .selected_text(trackers.iter().find(|t| Some(t.id) == dlg.tracker).map(|t| t.name.clone()).unwrap_or_default())
-                            .width(220.0)
-                            .show_ui(ui, |ui| {
-                                for t in trackers {
-                                    ui.selectable_value(&mut dlg.tracker, Some(t.id), &t.name);
-                                }
-                            });
-                        if dlg.tracker != before {
-                            dlg.fields = Loadable::Idle;
-                        }
-                        ui.label(weak(ui, format!("origen: {}", dlg.src.tracker.name)));
-                    }); }
-                    Loadable::Failed(e) => {
-                        ui.label(RichText::new(e).color(p.danger));
-                    }
-                    _ if dlg.project.is_none() => {
-                        ui.label(weak(ui, "Elige primero un proyecto"));
-                    }
-                    _ => {
-                        ui.spinner();
-                    }
-                }
-                ui.end_row();
-
-                ui.label("Asunto");
-                ui.add(TextEdit::singleline(&mut dlg.subject).desired_width(460.0));
-                ui.end_row();
-
-                ui.label("Descripción");
-                ui.add(TextEdit::multiline(&mut dlg.description).desired_rows(5).desired_width(460.0));
-                ui.end_row();
-
-                ui.label("Prioridad");
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("cr_priority")
-                        .selected_text(dlg.priorities.iter().find(|p| Some(p.id) == dlg.priority).map(|p| p.name.clone()).unwrap_or_else(|| "Por defecto".into()))
-                        .width(180.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut dlg.priority, None, "Por defecto");
-                            for pr in &dlg.priorities {
-                                ui.selectable_value(&mut dlg.priority, Some(pr.id), &pr.name);
-                            }
-                        });
-                    ui.label(weak(ui, format!("origen: {}", dlg.src.priority.name)));
-                });
-                ui.end_row();
-
-                ui.label("Fechas");
-                ui.horizontal(|ui| {
-                    ui.add(TextEdit::singleline(&mut dlg.start_date).hint_text("inicio AAAA-MM-DD").desired_width(150.0));
-                    ui.label("→");
-                    ui.add(TextEdit::singleline(&mut dlg.due_date).hint_text("fin AAAA-MM-DD").desired_width(150.0));
-                });
-                ui.end_row();
-
-                ui.label("Estimación");
-                ui.horizontal(|ui| {
-                    ui.add(TextEdit::singleline(&mut dlg.estimated).hint_text("horas").desired_width(70.0));
-                    ui.label(weak(ui, "Realizado"));
-                    ui.add(egui::Slider::new(&mut dlg.done_ratio, 0..=100).step_by(10.0).suffix(" %"));
-                });
-                ui.end_row();
-
-                if let Loadable::Ready(fields) = &mut dlg.fields {
-                    for (f, value) in fields.iter_mut() {
-                        ui.label(&f.name);
-                        ui.add(TextEdit::singleline(value).desired_width(300.0).hint_text(if f.multiple { "valores separados por comas" } else { "" }));
-                        ui.end_row();
-                    }
-                }
-                if dlg.fields.is_loading() {
-                    ui.label("");
-                    ui.label(weak(ui, "Buscando campos personalizados del proyecto…"));
-                    ui.end_row();
-                }
-
-                ui.label("");
-                ui.vertical(|ui| {
-                    theme::checkbox(ui, &mut dlg.assign_to_me, "Asignármelo");
-                    theme::checkbox(ui, &mut dlg.add_reference, "Añadir enlace al issue de origen en la descripción")
-                        .on_hover_text("Permite reconocer el emparejamiento automáticamente en el futuro.");
-                });
-                ui.end_row();
-            });
-        });
-        if let Some(e) = &dlg.error {
-            ui.add_space(6.0);
-            theme::callout(ui, icon::WARNING_OCTAGON, p.danger, e.clone());
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ready = dlg.project.is_some() && dlg.tracker.is_some() && !dlg.subject.trim().is_empty() && !dlg.submitting;
-                ui.add_enabled_ui(ready, |ui| {
-                    if theme::primary_button(ui, format!("{}  Crear issue", icon::CHECK)).clicked() {
-                        submit = true;
-                    }
-                });
-                if ui.button("Cancelar").clicked() {
-                    close = true;
-                }
-                if dlg.submitting {
-                    ui.spinner();
-                }
-            });
-        });
-    });
-    if modal.should_close() && !dlg.submitting {
-        close = true;
-    }
-
-    if submit {
-        let mut description = dlg.description.trim().to_string();
-        if dlg.add_reference {
-            description = format!("{description}\n\n---\nOrigen: {}", dlg.src_url).trim().to_string();
-        }
-        let custom_fields = match &dlg.fields {
-            Loadable::Ready(fields) => fields
-                .iter()
-                .filter(|(_, v)| !v.trim().is_empty())
-                .map(|(f, v)| CustomFieldInput {
-                    id: f.id,
-                    value: if f.multiple {
-                        serde_json::Value::Array(v.split(',').map(|s| serde_json::Value::String(s.trim().to_string())).collect())
-                    } else {
-                        serde_json::Value::String(v.trim().to_string())
-                    },
-                })
-                .collect(),
-            _ => vec![],
-        };
-        let new = NewIssue {
-            project_id: dlg.project.unwrap_or_default(),
-            tracker_id: dlg.tracker.unwrap_or_default(),
-            subject: dlg.subject.trim().to_string(),
-            description,
-            status_id: None,
-            priority_id: dlg.priority,
-            assigned_to_id: dlg.assign_to_me.then_some(user_id),
-            start_date: dates::parse(&dlg.start_date).map(dates::iso),
-            due_date: dates::parse(&dlg.due_date).map(dates::iso),
-            estimated_hours: dlg.estimated.trim().replace(',', ".").parse().ok(),
-            done_ratio: (dlg.done_ratio > 0).then_some(dlg.done_ratio),
-            custom_fields,
-        };
-        dlg.submitting = true;
-        dlg.error = None;
-        let src_issue = dlg.src_issue;
-        app.worker.spawn(move || Msg::IssueCreated {
-            src_issue,
-            result: client.create_issue(&new).map_err(|e| e.to_string()),
-        });
-    } else if close {
-        app.sync.create = None;
-    }
-}
-

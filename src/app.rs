@@ -10,10 +10,11 @@ use rdmnsync_core::redmine::{
     Activity, Client, CustomFieldValue, Issue, IssueStatus, Priority, Project, TimeEntry, Tracker, User, Version,
 };
 use rdmnsync_core::store::Store;
-use rdmnsync_core::sync::{ExecItem, SyncData};
+use rdmnsync_core::sync::{ExecItem, IssueMatch, SyncData};
 
 use crate::theme::{self, icon};
-use crate::ui::{explorer, login, mappings, settings, summary, sync_view};
+use crate::ui::issue_widgets::Applied;
+use crate::ui::{create_issue, explorer, explorer_compare, login, mappings, settings, summary, sync_view};
 use crate::worker::Worker;
 
 /// Conexión activa con un Redmine.
@@ -33,6 +34,12 @@ pub enum Loadable<T> {
     Failed(String),
 }
 
+impl<T> Default for Loadable<T> {
+    fn default() -> Self {
+        Loadable::Idle
+    }
+}
+
 impl<T> Loadable<T> {
     pub fn is_loading(&self) -> bool {
         matches!(self, Loadable::Loading)
@@ -43,6 +50,9 @@ pub enum Msg {
     Connected { inst: String, key: String, result: Result<Box<Session>, String> },
     ExplorerIssues { seq: u64, result: Result<Vec<Issue>, String> },
     ExplorerEntries { seq: u64, result: Result<Vec<TimeEntry>, String> },
+    ExplorerCompare { seq: u64, result: Result<IssueMatch, String> },
+    ExplorerLinkIssue { seq: u64, result: Result<Issue, String> },
+    ExplorerIssueUpdated { src: String, dst: String, applied: Applied, result: Result<(Issue, Vec<String>), String> },
     PlanLoaded { seq: u64, result: Result<SyncData, String> },
     ManualIssue { src_issue: u32, result: Result<Issue, String> },
     CreateMeta { project: u32, result: Result<(Vec<Tracker>, Vec<Priority>), String> },
@@ -100,6 +110,8 @@ pub struct App {
     pub sync: sync_view::SyncState,
     pub mappings: mappings::MappingsState,
     pub summary: summary::SummaryState,
+    /// Diálogo de creación de issue abierto (desde Sincronizar o el Explorador).
+    pub create_issue: Option<create_issue::CreateDialog>,
     /// Versiones por (instancia, proyecto), cargadas bajo demanda.
     pub versions: HashMap<(String, u32), Loadable<Vec<Version>>>,
     toasts: Vec<Toast>,
@@ -122,6 +134,7 @@ impl App {
             sync: Default::default(),
             mappings: Default::default(),
             summary: Default::default(),
+            create_issue: None,
             versions: HashMap::new(),
             toasts: Vec::new(),
             toast_seq: 0,
@@ -196,13 +209,18 @@ impl App {
             Msg::Connected { inst, key, result } => login::on_connected(self, inst, key, result),
             Msg::ExplorerIssues { seq, result } => explorer::on_issues(self, seq, result),
             Msg::ExplorerEntries { seq, result } => explorer::on_entries(self, seq, result),
+            Msg::ExplorerCompare { seq, result } => explorer_compare::on_compare(self, seq, result),
+            Msg::ExplorerLinkIssue { seq, result } => explorer_compare::on_link_issue(self, seq, result),
+            Msg::ExplorerIssueUpdated { src, dst, applied, result } => {
+                explorer_compare::on_updated(self, src, dst, applied, result)
+            }
             Msg::PlanLoaded { seq, result } => sync_view::on_plan(self, seq, result),
             Msg::ManualIssue { src_issue, result } => sync_view::on_manual_issue(self, src_issue, result),
-            Msg::CreateMeta { project, result } => sync_view::on_create_meta(self, project, result),
+            Msg::CreateMeta { project, result } => create_issue::on_meta(self, project, result),
             Msg::CustomFields { project, tracker, result } => {
-                sync_view::on_custom_fields(self, project, tracker, result)
+                create_issue::on_custom_fields(self, project, tracker, result)
             }
-            Msg::IssueCreated { src_issue, result } => sync_view::on_issue_created(self, src_issue, result),
+            Msg::IssueCreated { src_issue, result } => create_issue::on_created(self, src_issue, result),
             Msg::Pushed { item, result } => sync_view::on_pushed(self, item, result),
             Msg::ExecFinished => sync_view::on_exec_finished(self),
             Msg::Undone { batch, ok, errors } => mappings::on_undone(self, batch, ok, errors),
@@ -369,6 +387,7 @@ impl eframe::App for App {
                         Tab::Settings => settings::show(self, ui),
                     }
                 });
+            create_issue::show(self, ui);
         }
         self.show_toasts(ui);
     }

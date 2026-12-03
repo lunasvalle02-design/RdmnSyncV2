@@ -140,8 +140,9 @@ cerrarlas con ✕.
 
 ![Explorador](docs/img/explorador.png)
 
-Sirve para consultar, sin modificar nada, tus proyectos, issues e imputaciones de cualquier Redmine
-conectado.
+Sirve para consultar tus proyectos, issues e imputaciones de cualquier Redmine conectado y para
+comparar un issue con su equivalente en otro Redmine. Solo se escribe en el destino, y únicamente
+cuando pulsas un botón de la sección «Comparar con destino».
 
 ### 6.1. Panel izquierdo: Redmine y proyectos
 - Elige el Redmine en las píldoras de **REDMINE**.
@@ -163,10 +164,32 @@ para abrir el detalle.
 - Tipo, número y estado; **Abrir** abre el issue en el navegador.
 - Proyecto, prioridad, asignado, autor, fechas, horas estimadas y dedicadas, campos personalizados
   con valor y barra de % realizado.
+- **Comparar con destino** (ver 6.4).
 - Descripción completa.
 - **Imputaciones** del issue con fecha, usuario, actividad, horas y comentario (pasa el ratón para
   verlo entero), y el total. **Solo las mías** filtra por tu usuario.
 - ✕ cierra el panel.
+
+### 6.4. Comparar con destino
+El Redmine elegido en el panel izquierdo hace de **origen**; el destino es otro Redmine conectado
+(si hay varios, elígelo en el desplegable de la sección). ⟳ **Volver a comparar** relee el destino.
+La comparación usa los mismos mapeos que «Sincronizar» para esa pareja.
+
+- **Al día** (aviso verde): el issue de destino coincide con el de origen en los campos que se
+  comparan.
+- **No está al día** (aviso naranja): se muestran los cambios (`campo: antes → después`) que se
+  aplicarán. **Actualizar issue de destino** los aplica; si Redmine ignora alguno (por el flujo de
+  trabajo o los permisos), se avisa.
+- **Estados o versiones sin equivalente**: emparéjalos en la propia sección y pulsa **Confirmar**; se
+  guardan para la pareja, como en «Sincronizar».
+- **Sin equivalente**: si el issue no está enlazado ni hay uno claramente igual, se listan los issues
+  parecidos del destino con su porcentaje. Puedes **Usar seleccionado**, **Enlazar** otro por su número
+  o **Crear issue en destino** con el mismo diálogo de la sección 8. El enlace queda guardado.
+
+Si el emparejamiento es automático (confianza alta, sin confirmar) verás su porcentaje y el botón
+**Confirmar enlace**. ⛓ **Cambiar el issue de destino** vuelve a mostrar los candidatos; **Cancelar**
+recupera el enlace guardado. Los campos comparados son los elegidos en *Ajustes → Actualización de issues de destino*
+(sección 9.1), y se respetan igual los cambios hechos a mano en el destino (9.3).
 
 ## 7. Sincronizar: guía paso a paso
 
@@ -320,8 +343,9 @@ puede deshacerse.
 
 ![Crear issue](docs/img/crear-issue.png)
 
-Se abre con **Crear issue en destino** desde una tarjeta de «Issues por confirmar». Todos los campos
-vienen precargados a partir del issue de origen:
+Se abre con **Crear issue en destino** desde una tarjeta de «Issues por confirmar» o desde la
+sección «Comparar con destino» del Explorador. Todos los campos vienen precargados a partir del
+issue de origen:
 
 | Campo | Precarga | Notas |
 |---|---|---|

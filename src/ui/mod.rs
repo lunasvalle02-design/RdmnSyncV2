@@ -1,4 +1,7 @@
+pub mod create_issue;
 pub mod explorer;
+pub mod explorer_compare;
+pub mod issue_widgets;
 pub mod login;
 pub mod mappings;
 pub mod settings;

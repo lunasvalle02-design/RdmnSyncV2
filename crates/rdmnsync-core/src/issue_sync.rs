@@ -74,7 +74,7 @@ impl Field {
         }
     }
 
-    fn enabled(self, f: &IssueFields) -> bool {
+    pub fn enabled(self, f: &IssueFields) -> bool {
         match self {
             Field::Status => f.status,
             Field::DoneRatio => f.done_ratio,
