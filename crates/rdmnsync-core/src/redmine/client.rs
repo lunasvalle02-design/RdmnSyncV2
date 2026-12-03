@@ -412,6 +412,12 @@ impl Client {
         self.put(&format!("/issues/{id}.json"), &json!({ "issue": fields }))
     }
 
+    /// Solo para limpiar datos de prueba en el destino.
+    #[cfg(test)]
+    pub fn delete_issue(&self, id: u32) -> ApiResult<()> {
+        self.delete(&format!("/issues/{id}.json"))
+    }
+
     pub fn delete_time_entry(&self, id: u32) -> ApiResult<()> {
         self.delete(&format!("/time_entries/{id}.json"))
     }

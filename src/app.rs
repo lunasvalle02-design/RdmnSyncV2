@@ -57,7 +57,7 @@ pub enum Msg {
     ManualIssue { src_issue: u32, result: Result<Issue, String> },
     CreateMeta { project: u32, result: Result<(Vec<Tracker>, Vec<Priority>), String> },
     CustomFields { project: u32, tracker: u32, result: Result<Vec<CustomFieldValue>, String> },
-    IssueCreated { src_issue: u32, result: Result<Issue, String> },
+    IssueCreated { src_issue: u32, result: Result<(Issue, Option<String>), String> },
     Pushed { item: ExecItem, result: Result<TimeEntry, String> },
     ExecFinished,
     Undone { batch: String, ok: Vec<u32>, errors: Vec<String> },

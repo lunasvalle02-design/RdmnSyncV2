@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::dates;
 use crate::matching::same_name;
-use crate::redmine::{Client, Issue, IssueStatus, Priority, Version};
+use crate::redmine::{ApiError, Client, Issue, IssueStatus, NewIssue, Priority, Version};
 use crate::store::{IssueFields, PairMappings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,10 +20,11 @@ pub enum Field {
     Priority,
     Subject,
     Description,
+    Parent,
 }
 
 impl Field {
-    pub const ALL: [Field; 9] = [
+    pub const ALL: [Field; 10] = [
         Field::Status,
         Field::DoneRatio,
         Field::StartDate,
@@ -33,6 +34,7 @@ impl Field {
         Field::Priority,
         Field::Subject,
         Field::Description,
+        Field::Parent,
     ];
 
     /// Clave estable para el registro de valores sincronizados.
@@ -47,6 +49,7 @@ impl Field {
             Field::Priority => "priority",
             Field::Subject => "subject",
             Field::Description => "description",
+            Field::Parent => "parent",
         }
     }
 
@@ -61,6 +64,7 @@ impl Field {
             Field::Priority => "Prioridad",
             Field::Subject => "Asunto",
             Field::Description => "Descripción",
+            Field::Parent => "Tarea padre",
         }
     }
 
@@ -70,6 +74,7 @@ impl Field {
             Field::Status => "status_id",
             Field::Version => "fixed_version_id",
             Field::Priority => "priority_id",
+            Field::Parent => "parent_issue_id",
             other => other.key(),
         }
     }
@@ -84,6 +89,7 @@ impl Field {
             Field::Priority => f.priority,
             Field::Subject => f.subject,
             Field::Description => f.description,
+            Field::Parent => f.parent,
         }
     }
 
@@ -100,6 +106,7 @@ impl Field {
             Field::Priority => json!(i.priority.id),
             Field::Subject => json!(i.subject),
             Field::Description => json!(i.description_text()),
+            Field::Parent => i.parent_id().map_or(Value::Null, |id| json!(id)),
         }
     }
 
@@ -124,6 +131,7 @@ impl Field {
             Field::Estimated => i.estimated_hours.map_or_else(none, crate::format::hours),
             Field::Subject => i.subject.clone(),
             Field::Description => short(i.description_text()),
+            Field::Parent => i.parent_id().map_or_else(none, |id| format!("#{id}")),
         }
     }
 }
@@ -207,7 +215,7 @@ pub fn diff(src: &Issue, dst: &Issue, snapshot: Option<&BTreeMap<String, String>
         if ctx.respect_dst_changes && snapshot.and_then(|s| s.get(field.key())) == Some(&raw) {
             continue;
         }
-        let Some((value, to)) = target(field, src, dst, ctx, &mut d) else { continue };
+        let Some((value, to)) = target(field, src, dst, snapshot, ctx, &mut d) else { continue };
         d.snapshot.insert(field.key().to_string(), raw);
         if !same_value(&field.api_value(dst), &value) {
             d.changes.push(Change { field, from: field.display(dst), to, value });
@@ -217,7 +225,14 @@ pub fn diff(src: &Issue, dst: &Issue, snapshot: Option<&BTreeMap<String, String>
 }
 
 /// Valor que debe tener el campo en el destino, o `None` si aún no se puede saber.
-fn target(field: Field, src: &Issue, dst: &Issue, ctx: &DiffCtx, d: &mut IssueDiff) -> Option<(Value, String)> {
+fn target(
+    field: Field,
+    src: &Issue,
+    dst: &Issue,
+    snapshot: Option<&BTreeMap<String, String>>,
+    ctx: &DiffCtx,
+    d: &mut IssueDiff,
+) -> Option<(Value, String)> {
     match field {
         Field::Status => {
             let wanted = ctx.pair.status_for(&src.status.name).unwrap_or(&src.status.name);
@@ -259,6 +274,24 @@ fn target(field: Field, src: &Issue, dst: &Issue, ctx: &DiffCtx, d: &mut IssueDi
                 }
             }
         }
+        Field::Parent => match src.parent_id() {
+            // Solo se usa un padre ya enlazado: nunca se elige uno de destino por parecido.
+            Some(parent) => match ctx.pair.issues.get(&parent) {
+                Some(link) => Some((json!(link.dst_id), format!("#{}", link.dst_id))),
+                None => {
+                    d.pending.push(Pending::Note(format!(
+                        "La tarea padre #{parent} del origen no está enlazada en el destino: enlázala o créala primero"
+                    )));
+                    None
+                }
+            },
+            // Un padre que solo existe en el destino se conserva, salvo que el origen lo tuviera al
+            // igualar la última vez y después se le quitara.
+            None => {
+                let had_parent = snapshot.and_then(|s| s.get(field.key())).is_some_and(|v| v != "null");
+                (dst.parent.is_none() || had_parent).then(|| (Value::Null, "—".into()))
+            }
+        },
         Field::Description => {
             // Conserva el pie «Origen: …» que añade la aplicación al crear issues.
             let mut text = src.description_text().trim().to_string();
@@ -277,8 +310,19 @@ pub fn payload(changes: &[Change]) -> Map<String, Value> {
 
 /// Aplica los cambios y vuelve a leer el issue para detectar campos que Redmine ignoró
 /// (por ejemplo, una transición de estado no permitida por el flujo de trabajo).
+///
+/// Si Redmine rechaza la actualización y en ella va la tarea padre (padre entre proyectos no
+/// permitido, ciclo, padre borrado…), se reintenta sin ella y la tarea padre figura como ignorada.
 pub fn apply(client: &Client, dst_id: u32, changes: &[Change]) -> Result<(Issue, Vec<&'static str>), String> {
-    client.update_issue(dst_id, &payload(changes)).map_err(|e| e.to_string())?;
+    let mut fields = payload(changes);
+    match client.update_issue(dst_id, &fields) {
+        Err(ApiError::Http { status: 422, .. }) if fields.remove(Field::Parent.api_key()).is_some() => {
+            if !fields.is_empty() {
+                client.update_issue(dst_id, &fields).map_err(|e| e.to_string())?;
+            }
+        }
+        other => other.map_err(|e| e.to_string())?,
+    }
     let issue = client.issue(dst_id).map_err(|e| e.to_string())?;
     let ignored = changes
         .iter()
@@ -286,6 +330,19 @@ pub fn apply(client: &Client, dst_id: u32, changes: &[Change]) -> Result<(Issue,
         .map(|c| c.field.label())
         .collect();
     Ok((issue, ignored))
+}
+
+/// Crea un issue en el destino. Si Redmine rechaza la tarea padre, lo crea sin ella y devuelve el
+/// motivo del rechazo como aviso.
+pub fn create(client: &Client, new: &NewIssue) -> Result<(Issue, Option<String>), String> {
+    match client.create_issue(new) {
+        Err(e @ ApiError::Http { status: 422, .. }) if new.parent_issue_id.is_some() => {
+            let without = NewIssue { parent_issue_id: None, ..new.clone() };
+            let issue = client.create_issue(&without).map_err(|e| e.to_string())?;
+            Ok((issue, Some(format!("Se creó sin tarea padre: {e}"))))
+        }
+        other => other.map(|i| (i, None)).map_err(|e| e.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -362,5 +419,41 @@ mod tests {
         let mut dst = issue((1, "Nueva"), 0.0, None);
         dst.description = Some("Texto\n\n---\nOrigen: http://a/issues/1".into());
         assert!(diff(&src, &dst, None, &ctx(&pair, &st, &v, &f)).changes.is_empty());
+    }
+
+    #[test]
+    fn parent_only_follows_linked_issues() {
+        let (st, v) = (statuses(), versions());
+        let f = IssueFields { status: false, done_ratio: false, dates: false, estimated: false, version: false, ..IssueFields::default() };
+        let mut pair = PairMappings::default();
+        let mut src = issue((1, "Nueva"), 0.0, None);
+        src.parent = Some(crate::redmine::IdOnly { id: 40 });
+        let mut dst = issue((1, "Nueva"), 0.0, None);
+
+        // Padre de origen sin enlazar: no se toca y se avisa.
+        let d = diff(&src, &dst, None, &ctx(&pair, &st, &v, &f));
+        assert!(d.changes.is_empty());
+        assert!(matches!(&d.pending[..], [Pending::Note(n)] if n.contains("#40")));
+
+        pair.issues.insert(40, crate::store::IssueLink {
+            src_subject: "Épica".into(),
+            dst_id: 400,
+            dst_subject: "Épica".into(),
+            dst_project_id: 5,
+            origin: crate::store::LinkOrigin::Confirmed,
+            synced: BTreeMap::new(),
+        });
+        let d = diff(&src, &dst, None, &ctx(&pair, &st, &v, &f));
+        assert_eq!(payload(&d.changes).get("parent_issue_id"), Some(&json!(400)));
+        assert_eq!(d.snapshot.get("parent").map(String::as_str), Some("40"));
+
+        // Un padre que solo existe en el destino se respeta…
+        src.parent = None;
+        dst.parent = Some(crate::redmine::IdOnly { id: 999 });
+        assert!(diff(&src, &dst, None, &ctx(&pair, &st, &v, &f)).changes.is_empty());
+        // …salvo que el origen lo tuviera la última vez y se lo hayan quitado.
+        let snapshot = BTreeMap::from([("parent".to_string(), "40".to_string())]);
+        let d = diff(&src, &dst, Some(&snapshot), &ctx(&pair, &st, &v, &f));
+        assert_eq!(payload(&d.changes).get("parent_issue_id"), Some(&Value::Null));
     }
 }

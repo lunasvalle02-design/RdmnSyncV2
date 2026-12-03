@@ -246,9 +246,10 @@ pub fn change_chips(ui: &mut Ui, changes: &[Change], indent: f32) {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.label(weak(ui, format!("{}:", c.field.label())).size(12.5));
-                        ui.label(RichText::new(&c.from).size(12.5).strikethrough().color(p.text_weak));
+                        ui.label(RichText::new(theme::clip(&c.from, 40)).size(12.5).strikethrough().color(p.text_weak))
+                            .on_hover_text(&c.from);
                         ui.label(RichText::new(icon::ARROW_RIGHT).size(12.0).color(p.text_weak));
-                        ui.label(RichText::new(&c.to).size(12.5).color(p.accent));
+                        ui.label(RichText::new(theme::clip(&c.to, 40)).size(12.5).color(p.accent)).on_hover_text(&c.to);
                     });
                 },
             );

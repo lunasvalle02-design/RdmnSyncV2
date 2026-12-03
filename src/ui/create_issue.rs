@@ -4,6 +4,7 @@
 use egui::{Align, Layout, RichText, TextEdit, Ui, vec2};
 
 use rdmnsync_core::dates;
+use rdmnsync_core::issue_sync;
 use rdmnsync_core::matching;
 use rdmnsync_core::redmine::{CustomFieldInput, CustomFieldValue, Issue, NewIssue, Priority, Tracker};
 use rdmnsync_core::store::{LinkOrigin, ProjectLink};
@@ -28,6 +29,9 @@ pub struct CreateDialog {
     due_date: String,
     estimated: String,
     done_ratio: u32,
+    /// Tarea padre de destino, si la de origen ya está enlazada: (id, asunto).
+    dst_parent: Option<(u32, String)>,
+    use_parent: bool,
     assign_to_me: bool,
     add_reference: bool,
     fields: Loadable<Vec<(CustomFieldValue, String)>>,
@@ -50,6 +54,7 @@ pub fn open(app: &mut App, src_inst: &str, dst_inst: &str, src: Issue, src_url: 
             matching::suggest_name(&src.project.name, &names).filter(|(_, s)| *s >= 0.5).map(|(i, _)| dst_projects[i].id)
         })
         .filter(|id| dst_projects.iter().any(|p| p.id == *id));
+    let dst_parent = src.parent_id().and_then(|id| mappings.issues.get(&id)).map(|l| (l.dst_id, l.dst_subject.clone()));
     app.create_issue = Some(CreateDialog {
         src_inst: src_inst.to_string(),
         dst_inst: dst_inst.to_string(),
@@ -64,6 +69,8 @@ pub fn open(app: &mut App, src_inst: &str, dst_inst: &str, src: Issue, src_url: 
         due_date: src.due_date.clone().unwrap_or_default(),
         estimated: src.estimated_hours.map(|h| h.to_string()).unwrap_or_default(),
         done_ratio: src.done_ratio.unwrap_or(0.0) as u32,
+        dst_parent,
+        use_parent: true,
         assign_to_me: true,
         add_reference: true,
         fields: Loadable::Idle,
@@ -133,9 +140,9 @@ pub fn on_custom_fields(app: &mut App, project: u32, tracker: u32, result: Resul
     };
 }
 
-pub fn on_created(app: &mut App, src_issue: u32, result: Result<Issue, String>) {
-    let issue = match result {
-        Ok(issue) => issue,
+pub fn on_created(app: &mut App, src_issue: u32, result: Result<(Issue, Option<String>), String>) {
+    let (issue, warning) = match result {
+        Ok(r) => r,
         Err(e) => {
             if let Some(dlg) = app.create_issue.as_mut() {
                 dlg.submitting = false;
@@ -167,7 +174,10 @@ pub fn on_created(app: &mut App, src_issue: u32, result: Result<Issue, String>) 
     app.save();
     sync_view::adopt_link(app, &s, &d, src_issue, &issue, LinkOrigin::Created);
     explorer_compare::adopt_link(app, &s, &d, src_issue, &issue, LinkOrigin::Created);
-    app.toast(ToastKind::Success, format!("Issue #{} creado en el destino", issue.id));
+    match warning {
+        Some(w) => app.toast(ToastKind::Warning, format!("Issue #{} creado en el destino. {w}", issue.id)),
+        None => app.toast(ToastKind::Success, format!("Issue #{} creado en el destino", issue.id)),
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -321,6 +331,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
                 ui.end_row();
 
+                if let Some(src_parent) = dlg.src.parent_id() {
+                    ui.label("Tarea padre");
+                    ui.horizontal_wrapped(|ui| match &dlg.dst_parent {
+                        Some((id, subject)) => {
+                            theme::checkbox(ui, &mut dlg.use_parent, format!("#{id} · {subject}"));
+                            ui.label(weak(ui, format!("origen: #{src_parent}")));
+                        }
+                        None => {
+                            ui.label(weak(
+                                ui,
+                                format!("#{src_parent} del origen no está enlazada en el destino: se creará sin tarea padre"),
+                            ));
+                        }
+                    });
+                    ui.end_row();
+                }
+
                 if let Loadable::Ready(fields) = &mut dlg.fields {
                     for (f, value) in fields.iter_mut() {
                         ui.label(&f.name);
@@ -408,6 +435,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             due_date: dates::parse(&dlg.due_date).map(dates::iso),
             estimated_hours: dlg.estimated.trim().replace(',', ".").parse().ok(),
             done_ratio: (dlg.done_ratio > 0).then_some(dlg.done_ratio),
+            parent_issue_id: dlg.dst_parent.as_ref().filter(|_| dlg.use_parent).map(|p| p.0),
             custom_fields,
         };
         dlg.submitting = true;
@@ -415,7 +443,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let src_issue = dlg.src.id;
         app.worker.spawn(move || Msg::IssueCreated {
             src_issue,
-            result: client.create_issue(&new).map_err(|e| e.to_string()),
+            result: issue_sync::create(&client, &new),
         });
     } else if close {
         app.create_issue = None;

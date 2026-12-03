@@ -162,8 +162,9 @@ para abrir el detalle.
 
 ### 6.3. Panel derecho: detalle del issue
 - Tipo, número y estado; **Abrir** abre el issue en el navegador.
-- Proyecto, prioridad, asignado, autor, fechas, horas estimadas y dedicadas, campos personalizados
-  con valor y barra de % realizado.
+- Proyecto, prioridad, asignado, autor, fechas, horas estimadas y dedicadas, tarea padre, campos
+  personalizados con valor y barra de % realizado. Si la tarea padre está en la lista, al pulsarla se
+  abre su detalle (útil para enlazarla antes que la hija); si no, se abre en el navegador.
 - **Comparar con destino** (ver 6.4).
 - Descripción completa.
 - **Imputaciones** del issue con fecha, usuario, actividad, horas y comentario (pasa el ratón para
@@ -355,12 +356,15 @@ issue de origen:
 | **Prioridad** | Mapeo guardado, la de nombre parecido o la predeterminada. | «Por defecto» deja que Redmine decida. |
 | **Fechas** | Inicio y fin del origen. | Formato `AAAA-MM-DD`. Vacío = sin fecha. |
 | **Estimación** y **Realizado** | Copiados del origen. | Admite coma o punto decimal. |
+| **Tarea padre** | El issue de destino enlazado con la tarea padre de origen. | Solo aparece si el issue de origen tiene padre. Si ese padre no está enlazado todavía, se crea sin tarea padre: enlázalo o créalo primero. |
 | **Campos personalizados** | Los que usan los issues de ese proyecto y tipo, rellenos con los valores del origen que se llamen igual. | Para campos múltiples, separa los valores con comas. |
 | **Asignármelo** | Activado. | Te asigna el issue. |
 | **Añadir enlace al issue de origen** | Activado. | Añade «Origen: URL» al final de la descripción, lo que permite reconocer la correspondencia con un 100 % de seguridad en el futuro. |
 
 Pulsa **Crear issue**. Si Redmine rechaza los datos (por ejemplo, falta un campo obligatorio), el
-error aparece en el propio diálogo para que lo corrijas. Al crearse, el issue queda enlazado, y se
+error aparece en el propio diálogo para que lo corrijas. Si lo único que rechaza es la tarea padre
+(por ejemplo, el destino no permite subtareas entre proyectos), el issue se crea sin ella y se avisa.
+Al crearse, el issue queda enlazado, y se
 guardan los mapeos de proyecto, tipo y prioridad usados.
 
 ## 9. Igualar los issues de destino
@@ -382,6 +386,16 @@ Se configuran en *Ajustes → Actualización de issues de destino*:
 | Prioridad | ⬜ | Por nombre o por el mapeo de prioridades. |
 | Asunto | ⬜ | Directo. |
 | Descripción | ⬜ | Directo, conservando el pie «Origen: …» si existe. |
+| Tarea padre | ✅ | Solo por el enlace del issue padre (ver abajo). |
+
+**Tarea padre.** La app nunca elige un padre de destino por parecido: usa el issue de destino
+enlazado con la tarea padre de origen. Si el padre de origen aún no está enlazado, el campo queda
+pendiente con un aviso («La tarea padre #N del origen no está enlazada en el destino»); enlázalo o
+créalo y la tarea padre se aplicará en la siguiente comparación. Si el issue de destino tiene un padre
+que el de origen no tiene, se conserva, salvo que el origen lo tuviera la última vez que se igualó y
+después se le quitara. Si Redmine rechaza la tarea padre (subtareas entre proyectos no permitidas, un
+ciclo, un padre borrado…), el resto de cambios se aplica igualmente y la tarea padre figura como no
+aplicada (9.4).
 
 ### 9.2. La sección «Actualizar issues de destino»
 

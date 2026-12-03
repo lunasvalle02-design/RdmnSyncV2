@@ -70,8 +70,8 @@ recuerda para la próxima vez, de modo que con el uso cada sincronización requi
   - Por encima del 92 % se enlaza solo; entre el 55 % y el 92 % **te pregunta** mostrando
     candidatos; por debajo te propone **crear el issue** en el destino. Ambos umbrales son ajustables.
 - **Creación de issues** en el destino con los datos más parecidos posible al de origen: tipo,
-  prioridad, asunto, descripción, fechas, estimación, % realizado y campos personalizados que
-  coincidan por nombre. Añade un enlace al origen para reconocerlo automáticamente en el futuro.
+  prioridad, asunto, descripción, fechas, estimación, % realizado, tarea padre (si ya está enlazada)
+  y campos personalizados que coincidan por nombre. Añade un enlace al origen para reconocerlo automáticamente en el futuro.
 - **Tipos de imputación (actividades)**: si se llaman igual se mapean solos; si no, la app sugiere el
   más probable (conoce sinónimos habituales en español e inglés) y **siempre pide confirmación**.
 - **Sin duplicados**, con tres mecanismos complementarios:
@@ -79,7 +79,7 @@ recuerda para la próxima vez, de modo que con el uso cada sincronización requi
   2. Historial local de todo lo enviado.
   3. Detección de imputaciones que ya existen en el destino con el mismo día, horas e issue.
 - **Igualar issues de destino** (activado por defecto): el issue de destino recibe estado,
-  % realizado, fechas, estimación y versión del de origen. El origen **solo se lee**, nunca se
+  % realizado, fechas, estimación, versión y tarea padre del de origen. El origen **solo se lee**, nunca se
   modifica. Verás los cambios campo a campo antes de aplicarlos.
 
 ### Mapeos y memoria
